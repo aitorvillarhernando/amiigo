@@ -82,29 +82,3 @@ export function clearCompletedTransfers() {
   }
 }
 
-export function createTransferItem(name) {
-  removeEmptyTransferNote();
-  const div = document.createElement('div');
-  div.className = 'transfer-item';
-  div.innerHTML = `
-    <div class="transfer-top">
-      <div class="transfer-name"></div>
-      <div class="transfer-state t-run"></div>
-    </div>
-    <div class="progress"><div class="progress-bar" style="width:0%"></div></div>
-    <div class="transfer-meta"></div>`;
-  div.querySelector('.transfer-name').textContent = name;
-  div.querySelector('.transfer-state').textContent = t('transfer.queued');
-  ui.transferList.prepend(div);
-  return {
-    setProgress(pct, meta = '') {
-      div.querySelector('.progress-bar').style.width = Math.max(0, Math.min(100, pct)) + '%';
-      div.querySelector('.transfer-meta').textContent = meta;
-    },
-    setState(text, cls = 't-run') {
-      const st = div.querySelector('.transfer-state');
-      st.textContent = text;
-      st.className = `transfer-state ${cls}`;
-    }
-  };
-}

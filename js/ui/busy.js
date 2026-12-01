@@ -1,6 +1,6 @@
 import { state, ui } from '../state.js';
 import { setStatus, setControlsConnected } from './status.js';
-import { renderFiles, renderPathbar } from './browser.js';
+import { syncFileActionsDisabled } from './browser.js';
 
 export function setBusy(busy, label = '') {
   state.busy = !!busy;
@@ -15,6 +15,5 @@ export function setBusy(busy, label = '') {
     }
   }
   setControlsConnected(!!(state.client && state.client.connected));
-  renderFiles();
-  renderPathbar();
+  syncFileActionsDisabled();
 }

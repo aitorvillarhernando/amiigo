@@ -3,9 +3,6 @@
 .brand { display: flex; align-items: center; gap: 14px; }
 .header-actions { display: flex; align-items: center; gap: 10px; }
 .main { display: grid; grid-template-columns: 320px 1fr; gap: 16px; align-items: start; }
-.toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; margin-bottom: 12px; }
-.toolbar-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-.transfers-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
 .support-footer { width: 100%; margin-top: 4px; }
 .support-footer-inner { display: flex; align-items: center; gap: 18px; padding: 18px 22px; border-radius: var(--radius); border: 1px solid rgba(79,140,255,.25); background: linear-gradient(135deg, rgba(79,140,255,.14), rgba(34,197,94,.10) 55%, rgba(30,41,59,.95)); box-shadow: var(--shadow); width: 100%; box-sizing: border-box; overflow: hidden; }
 .support-footer-icon { font-size: 2rem; line-height: 1; flex: 0 0 auto; filter: drop-shadow(0 4px 10px rgba(0,0,0,.25)); pointer-events: none; }
@@ -17,12 +14,19 @@
   .support-footer-inner { flex-direction: column; align-items: stretch; text-align: left; }
   .support-footer-btn { width: 100%; justify-content: center; white-space: normal; }
   .main { grid-template-columns: 1fr; }
-  .app { padding: 12px; }
-  .header { flex-direction: column; align-items: stretch; gap: 12px; }
-  .brand, .brand-main { width: 100%; }
-  .header-actions { width: 100%; flex-wrap: wrap; justify-content: flex-start; gap: 8px; }
-  .header-actions #supportBadge { flex: 1 1 100%; text-align: center; }
-  .header-actions #connectBtn { flex: 1 1 auto; }
-  .toolbar { align-items: stretch; }
-  .toolbar-actions { width: 100%; }
+  .app { padding: 12px; gap: 12px; }
+  .header { flex-wrap: nowrap; gap: 10px; }
+  .brand { min-width: 0; }
+  .header-actions { flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+  .header-actions .badge-bad { order: 3; flex: 1 1 100%; text-align: center; }
+}
+@media (max-width: 380px) {
+  .header-actions #connectBtn { padding-inline: 10px; }
+}
+@media (max-width: 900px) {
+  /* When Web Bluetooth is missing, give the warning its own full-width row. */
+  .header:has(.badge-bad) { flex-wrap: wrap; }
+  /* Flatten the actions so logo + controls share row 1 and the warning takes row 2. */
+  .header:has(.badge-bad) .header-actions { display: contents; }
+  .header:has(.badge-bad) .brand { flex: 1; }
 }

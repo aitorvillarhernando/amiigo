@@ -14,7 +14,15 @@
   --danger: #ef4444;
   --info: #38bdf8;
   --shadow: 0 10px 30px rgba(0,0,0,.35);
-  --radius: 14px;
+  --radius: 14px;      /* panels, cards */
+  --radius-md: 10px;   /* buttons, inputs, inner boxes */
+  --radius-sm: 8px;    /* small controls, rows */
+  --surface-input: #0b1220;
+  --surface-btn: #162033;
+  --surface-btn-hover: #1b2940;
+  --border-strong: #415675;
+  --focus-ring: 0 0 0 3px rgba(79,140,255,.45);
+  --tap: 34px;         /* minimum control size; raised on touch screens */
   --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
   --sans: Inter, system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif;
 }
@@ -42,3 +50,17 @@ body {
   background: rgba(79, 140, 255, 0.35);
   color: #f8fbff;
 }
+
+@media (pointer: coarse) {
+  :root { --tap: 42px; }
+}
+
+/* One consistent, visible keyboard focus indicator for every control. */
+:focus { outline: none; }
+:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition-duration: 0s !important; scroll-behavior: auto !important; }
+}
+
+.hidden { display: none !important; }

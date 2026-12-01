@@ -63,6 +63,14 @@ const CMD_NAMES = {
   0x19: "RENAME",
 };
 
+function codedError(message, code) {
+  const err = new Error(message);
+  err.code = code;
+  return err;
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
 function encodeString(value) {
   const bytes = encoder.encode(value);
   const output = new Uint8Array(2 + bytes.length);
@@ -92,32 +100,41 @@ export function getBaseName(path) {
   return parts.length === 0 ? "" : parts[parts.length - 1];
 }
 
+// Canonical directory path: "E:/" for the root, no trailing slash otherwise ("E:/foo/bar").
+export function normalizeDirPath(path) {
+  let p = String(path || "").replace(/\\/g, "/").replace(/\/{2,}/g, "/");
+  if (/^[A-Za-z]:$/.test(p)) return p + "/";
+  if (p.length > 3) p = p.replace(/\/+$/, "");
+  return p;
+}
+
 export function getParentPath(path) {
-  const i = path.lastIndexOf("/");
-  return i <= 2 ? path.slice(0, 3) : path.slice(0, i);
+  const p = path.length > 3 ? path.replace(/\/+$/, "") : path;
+  const i = p.lastIndexOf("/");
+  return i <= 2 ? p.slice(0, 3) : p.slice(0, i);
 }
 
 export function validateRemotePath(path, kind) {
-  if (!path || path.length < 3) throw new Error(`Ruta ${kind} inválida: "${path}"`);
+  if (!path || path.length < 3) throw new Error(t('ble.invalidPath', { path }));
   const limit = kind === "folder" ? MAX_FOLDER_PATH_BYTES : MAX_FILE_PATH_BYTES;
   const len = utf8Length(path);
   if (len > limit) {
-    throw new Error(
-      `${kind === "folder" ? "Carpeta" : "Archivo"}: ruta de ${len} bytes supera el máximo (${limit}): ${path}`
-    );
+    throw new Error(t('ble.pathTooLong', { n: len, max: limit, path }));
   }
   const base = getBaseName(path);
   if (base && utf8Length(base) > MAX_FILE_NAME_BYTES) {
-    throw new Error(`El nombre supera ${MAX_FILE_NAME_BYTES} bytes: ${base}`);
+    throw new Error(t('ble.nameTooLong', { max: MAX_FILE_NAME_BYTES, name: base }));
   }
 }
+
+const nameCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 
 export function sortEntries(entries) {
   return [...entries].sort((a, b) => {
     const aDir = a.type === "DIR" ? 0 : 1;
     const bDir = b.type === "DIR" ? 0 : 1;
     if (aDir !== bDir) return aDir - bDir;
-    return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
+    return nameCollator.compare(a.name, b.name);
   });
 }
 
@@ -163,8 +180,8 @@ export class PixlClient {
   }
 
   async connect() {
-    if (!navigator.bluetooth) throw new Error(document.documentElement.lang === 'en' ? 'Web Bluetooth is not available in this browser.' : 'Web Bluetooth no está disponible en este navegador.');
-    this._log(document.documentElement.lang === 'en' ? 'Requesting BLE device...' : 'Solicitando dispositivo BLE...');
+    if (!navigator.bluetooth) throw new Error(t('ble.unavailable'));
+    this._log(t('ble.requesting'));
     const device = await navigator.bluetooth.requestDevice({
       filters: [{ services: [NUS_SERVICE_UUID] }],
       optionalServices: [NUS_SERVICE_UUID],
@@ -196,7 +213,7 @@ export class PixlClient {
       throw err;
     }
     this.createdFolders.clear();
-    this._log(document.documentElement.lang === 'en' ? `Connected to ${device.name || "BLE device"}.` : `Conectado a ${device.name || "dispositivo BLE"}.`);
+    this._log(t('ble.connectedTo', { name: device.name || t('ble.genericDevice') }));
 
     const savedLog = this._log;
     this._log = () => {};
@@ -208,7 +225,7 @@ export class PixlClient {
       this._log = savedLog;
       this._expectErrorResponses = false;
     }
-    this._log(document.documentElement.lang === 'en' ? `Write chunk size: ${this.maxChunkSize} B` : `Tamaño de bloque de escritura: ${this.maxChunkSize} B`);
+    this._log(t('ble.chunkSize', { n: this.maxChunkSize }));
   }
 
   async _negotiateChunkSize() {
@@ -230,7 +247,7 @@ export class PixlClient {
       this.device.gatt.disconnect();
       return;
     }
-    this._resetTransport("Desconectado.");
+    this._resetTransport(t('ble.disconnected'));
   }
 
   _resetTransport(reason) {
@@ -238,7 +255,7 @@ export class PixlClient {
     if (this.device) this.device.removeEventListener("gattserverdisconnected", this._onDisconnect);
     clearTimeout(this._pendingTimer);
     this._pendingTimer = null;
-    if (this.pending) { this.pending.reject(new Error(reason)); this.pending = null; }
+    if (this.pending) { this.pending.reject(codedError(reason, "DISCONNECTED")); this.pending = null; }
     this.device = null; this.txChar = null; this.rxChar = null;
     this.queue = Promise.resolve();
     this.chunking = false; this.rxParts = []; this.rxBytes = 0; this.rxSeq = -1;
@@ -248,7 +265,7 @@ export class PixlClient {
   _onDisconnect() {
     const intentional = this._intentionalDisconnect;
     this._intentionalDisconnect = false;
-    this._resetTransport(intentional ? "Desconectado." : "Dispositivo desconectado.");
+    this._resetTransport(intentional ? t('ble.disconnected') : t('ble.deviceDisconnected'));
     if (this.onDisconnect) this.onDisconnect({ intentional });
   }
 
@@ -275,14 +292,14 @@ export class PixlClient {
   }
 
   _performCommand(cmd, payload, cmdName, timeoutMs) {
-    if (!this.txChar) return Promise.reject(new Error("No conectado."));
+    if (!this.txChar) return Promise.reject(codedError(t('ble.notConnected'), "DISCONNECTED"));
     return new Promise((resolve, reject) => {
       const pendingRef = { resolve, reject, cmd };
       pendingRef.onTimeout = () => {
         if (this.pending !== pendingRef) return;
         this.pending = null; this._pendingTimer = null;
         this.chunking = false; this.rxParts = []; this.rxBytes = 0; this.rxSeq = -1;
-        reject(new Error(`Tiempo de espera agotado: ${cmdName}`));
+        reject(codedError(t('ble.timeout', { cmd: cmdName }), "TIMEOUT"));
       };
       pendingRef.armTimer = () => {
         clearTimeout(this._pendingTimer);
@@ -450,6 +467,15 @@ export class PixlClient {
     return { ok: true, error: null };
   }
 
+  // Creates (or truncates) a 0-byte file.
+  async createEmptyFile(path) {
+    validateRemotePath(path, "file");
+    const openRes = await this.openFile(path, "w");
+    if (!openRes.ok) throw new Error(openRes.error);
+    const closeRes = await this.closeFile(openRes.data);
+    if (!closeRes.ok) throw new Error(closeRes.error);
+  }
+
   async readFileData(path) {
     const openRes = await this.openFile(path, "r");
     if (!openRes.ok) return { ok: false, error: openRes.error, data: null };
@@ -469,12 +495,10 @@ export class PixlClient {
       await this._sendCommand(0x02);
       return { ok: true };
     } catch (err) {
-      const msg = err.message || "";
-      if (msg.includes("desconect") || msg.includes("disconnected") || msg.includes("agotado") || msg.includes("timed out") || msg.includes("No conectado")) {
-        return { ok: true };
-      }
+      // The device reboots into DFU right away, so a lost link or a missing reply means success.
+      if (err.code === "DISCONNECTED" || err.code === "TIMEOUT") return { ok: true };
       this._intentionalDisconnect = false;
-      return { ok: false, error: msg };
+      return { ok: false, error: err.message || String(err) };
     }
   }
 
@@ -493,83 +517,57 @@ export class PixlClient {
         const parent = getParentPath(current);
         const listing = await this.readFolder(parent);
         if (!listing.ok) throw new Error(res.error);
-        const exists = listing.data.some((e) => e.type === "DIR" && e.name === getBaseName(current));
-        if (!exists) throw new Error(res.error);
+        const parentPrefix = parent.endsWith("/") ? parent : parent + "/";
+        for (const e of listing.data) {
+          if (e.type === "DIR") this.createdFolders.add(parentPrefix + e.name);
+        }
+        if (!this.createdFolders.has(current)) throw new Error(res.error);
       }
       this.createdFolders.add(current);
     }
   }
 
+  // FILE_WRITE carries no offset, so a chunk can't be safely retried on its own: if a
+  // timed-out write actually reached the device, resending it would duplicate data.
+  // On any failure the whole file is rewritten from the start (open "w" truncates).
   async uploadFile(remotePath, file, onProgress, abortSignal) {
     validateRemotePath(remotePath, "file");
+    const data = new Uint8Array(await file.arrayBuffer());
+    const maxAttempts = 4;
+    let chunkSize = this.maxChunkSize || CHUNK_SIZE_LADDER[0];
+    for (let attempt = 1; ; attempt++) {
+      try {
+        await this._writeWholeFile(remotePath, data, chunkSize, onProgress, abortSignal);
+        return;
+      } catch (err) {
+        if (err.code === "DISCONNECTED" || err.code === "ABORTED" || !this.txChar || attempt >= maxAttempts) {
+          throw err;
+        }
+        // Fall back to a smaller chunk for this file only.
+        const smaller = CHUNK_SIZE_LADDER.find((s) => s < chunkSize);
+        if (smaller) chunkSize = smaller;
+        this._log(t('ble.retryFile', { path: remotePath, msg: err.message, attempt: attempt + 1, max: maxAttempts, size: chunkSize }));
+        await sleep(600 * attempt);
+      }
+    }
+  }
+
+  async _writeWholeFile(remotePath, data, chunkSize, onProgress, abortSignal) {
+    const throwIfAborted = () => {
+      if (abortSignal && abortSignal.aborted) throw codedError(t('ble.uploadCancelled'), "ABORTED");
+    };
+    throwIfAborted();
     const openRes = await this.openFile(remotePath, "w");
     if (!openRes.ok) throw new Error(openRes.error);
     const fileId = openRes.data;
     try {
-      if (file.size === 0) { onProgress(0, 0); return; }
-      let offset = 0;
-      // start conservatively for large transfers; very large files are prone to mid-stream device errors
-      let chunkSize = Math.max(15, Math.min(this.maxChunkSize || CHUNK_SIZE_LADDER[0], 177));
-      if (file.size > 200 * 1024) chunkSize = 15;
-      if (this.maxChunkSize && this.maxChunkSize < chunkSize) chunkSize = this.maxChunkSize;
-      const maxRetries = 5;
-      let chunksSinceYield = 0;
-      while (offset < file.size) {
-        if (abortSignal && abortSignal.aborted) throw new Error("Subida cancelada por el usuario.");
-        const end = Math.min(offset + chunkSize, file.size);
-        const chunk = new Uint8Array(await file.slice(offset, end).arrayBuffer());
-        let lastErr = null;
-        for (let attempt = 1; attempt <= maxRetries; attempt++) {
-          if (abortSignal && abortSignal.aborted) throw new Error("Subida cancelada por el usuario.");
-          try {
-            const res = await this.writeFileChunk(fileId, chunk);
-            if (res.ok) { lastErr = null; break; }
-            lastErr = new Error(res.error);
-          } catch (e) {
-            lastErr = e;
-          }
-          if (attempt < maxRetries) {
-            const msg = (lastErr && lastErr.message) || '';
-            const isTimeout = /Tiempo de espera agotado|timeout|agotado/i.test(msg);
-            const isCmdFail = /Command failed|Device error/i.test(msg);
-            // On timeout/protocol hiccups or device errors, reduce chunk size and slow down
-            if (chunkSize > 15 && (isTimeout || isCmdFail || /Out of memory|No space/i.test(msg))) {
-              const smaller = CHUNK_SIZE_LADDER.filter(s => s < chunkSize).sort((a,b) => b-a)[0] || 15;
-              if (smaller < chunkSize) {
-                chunkSize = smaller;
-                this.maxChunkSize = Math.min(this.maxChunkSize || chunkSize, chunkSize);
-                this._log(document.documentElement.lang === 'en'
-                  ? `Reducing chunk size to ${chunkSize} B to improve stability for ${remotePath}...`
-                  : `Reduciendo tamaño de bloque a ${chunkSize} B para mejorar estabilidad en ${remotePath}...`);
-                lastErr = new Error(`${msg} (reintentando con bloque de ${chunkSize} B)`);
-                break; // rebuild chunk with new size in outer loop
-              }
-            }
-            const backoff = (isTimeout || isCmdFail ? 1200 : 700) * attempt;
-            this._log(document.documentElement.lang === 'en'
-              ? `Retrying chunk in ${remotePath} (offset ${offset}, attempt ${attempt}/${maxRetries})...`
-              : `Reintentando chunk en ${remotePath} (offset ${offset}, intento ${attempt}/${maxRetries})...`);
-            await new Promise(r => setTimeout(r, backoff));
-          }
-        }
-        if (lastErr) {
-          // If we broke early due to chunk size reduction, retry same offset with new chunkSize
-          if (/reintentando con bloque de \d+ B\)?$/.test(lastErr.message || '')) {
-            continue;
-          }
-          throw new Error(`${lastErr.message || lastErr} (offset ${offset} de ${file.size})`);
-        }
-        offset = end;
-        chunksSinceYield++;
-        onProgress(offset, file.size);
-        // pacing: give the device time to commit flash writes during sustained transfers
-        const paceMs = chunkSize <= 15 ? 25 : (chunkSize <= 177 ? 12 : 8);
-        await new Promise(r => setTimeout(r, paceMs));
-        // extra periodic yield
-        if (chunksSinceYield >= 20) {
-          chunksSinceYield = 0;
-          await new Promise(r => setTimeout(r, 30));
-        }
+      onProgress(0, data.length);
+      for (let offset = 0; offset < data.length; offset += chunkSize) {
+        throwIfAborted();
+        const end = Math.min(offset + chunkSize, data.length);
+        const res = await this.writeFileChunk(fileId, data.subarray(offset, end));
+        if (!res.ok) throw new Error(`${res.error} (offset ${offset} / ${data.length})`);
+        onProgress(end, data.length);
       }
     } finally {
       await this.closeFile(fileId).catch(() => {});

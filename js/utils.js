@@ -81,31 +81,18 @@ export function computePathValidation(cwd, segments, kinds) {
 
 export function applySegmentRenamesToTasks(tasks, baseSegs, newSegs) {
   if (!Array.isArray(tasks) || !tasks.length) return;
-  for (let i = 0; i < Math.min(baseSegs.length, newSegs.length); i++) {
+  // Only directory segments are shared across tasks (the last segment is the file name).
+  const dirCount = Math.min(baseSegs.length, newSegs.length) - 1;
+  // Deepest level first, so "a/b" -> "A/B" is applied before "a" -> "A"
+  // (tasks under "a/c" still get "A/c").
+  for (let i = dirCount - 1; i >= 0; i--) {
     if (baseSegs[i] === newSegs[i]) continue;
-    if (i === baseSegs.length - 1) continue; // only directory segments are shared across tasks
-
     const oldRelPrefix = baseSegs.slice(0, i + 1).join('/');
     const newRelPrefix = newSegs.slice(0, i + 1).join('/');
-
     for (const t of tasks) {
       const rel = (t.relativePath || t.file?.name || '').replace(/\\/g, '/').replace(/^\/+/, '');
-      if (rel === oldRelPrefix) {
-        t.relativePath = newRelPrefix;
-        if (t.remotePath) t.remotePath = undefined; // force recompute later if present
-      } else if (rel.startsWith(oldRelPrefix + '/')) {
+      if (rel.startsWith(oldRelPrefix + '/')) {
         t.relativePath = newRelPrefix + rel.slice(oldRelPrefix.length);
-        if (t.remotePath) t.remotePath = undefined;
-      } else if (t.remotePath) {
-        // fallback: if remotePath exists, update it too
-        const rp = t.remotePath;
-        const oldTail = '/' + oldRelPrefix;
-        const newTail = '/' + newRelPrefix;
-        if (rp.endsWith(oldTail)) {
-          t.remotePath = rp.slice(0, -oldTail.length) + newTail;
-        } else if (rp.includes(oldTail + '/')) {
-          t.remotePath = rp.split(oldTail + '/').join(newTail + '/');
-        }
       }
     }
   }

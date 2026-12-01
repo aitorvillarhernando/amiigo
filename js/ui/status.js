@@ -1,11 +1,29 @@
 import { state, ui } from '../state.js';
 import { t } from '../i18n.js';
+import { updateDeviceSummary } from './device-panel.js';
+
+const MAX_LOG_LINES = 1000;
+let logLines = 0;
+let scrollQueued = false;
 
 export function log(msg, level = 'info') {
   const ts = new Date().toLocaleTimeString();
   const prefix = level === 'error' ? '[ERR]' : level === 'warn' ? '[WARN]' : '[INFO]';
-  ui.log.textContent += `${ts} ${prefix} ${msg}\n`;
-  ui.log.scrollTop = ui.log.scrollHeight;
+  // Append a text node instead of rewriting the whole log (textContent += is O(n) per line).
+  if (ui.log.childNodes.length === 0) logLines = 0;
+  ui.log.append(`${ts} ${prefix} ${msg}\n`);
+  logLines++;
+  while (logLines > MAX_LOG_LINES && ui.log.firstChild) {
+    ui.log.firstChild.remove();
+    logLines--;
+  }
+  if (!scrollQueued) {
+    scrollQueued = true;
+    requestAnimationFrame(() => {
+      scrollQueued = false;
+      ui.log.scrollTop = ui.log.scrollHeight;
+    });
+  }
   if (level === 'error') console.error(msg);
   else if (level === 'warn') console.warn(msg);
   else console.log(msg);
@@ -41,6 +59,7 @@ export function setControlsConnected(connected) {
     ui.driveBar.style.width = '0%';
   }
   updateMoveBar();
+  updateDeviceSummary();
 }
 
 export function updateMoveBar() {

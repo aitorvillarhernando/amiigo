@@ -4,7 +4,10 @@ import { initI18n, setLang, getLang, t } from './i18n.js';
 import { log, setStatus, setControlsConnected } from './ui/status.js';
 import { renderDrive, renderFiles, renderPathbar, refreshDriveAndList, setBrowserHandlers } from './ui/browser.js';
 import { clearCompletedTransfers } from './ui/transfers.js';
-import { collectSelectedFiles, pickMultipleDirectories, uploadTasks } from './services/upload.js';
+import { collectSelectedFiles, pickMultipleDirectories, uploadTasks, maybeLowercasePath } from './services/upload.js';
+import { isSafeFileName } from './utils.js';
+import { addToFavorites } from './services/favorites.js';
+import { initDevicePanel } from './ui/device-panel.js';
 import {
   initBluetoothSupport,
   toggleConnect,
@@ -21,7 +24,7 @@ import {
   backupDrive,
 } from './services/device.js';
 
-setBrowserHandlers({ onRename, onDelete, onMovePick, onDownload: downloadFile, onDownloadDir: downloadDirectory });
+setBrowserHandlers({ onRename, onDelete, onMovePick, onDownload: downloadFile, onDownloadDir: downloadDirectory, onFavorite: addToFavorites });
 
 const lang = initI18n();
 if (ui.langSelect) {
@@ -48,7 +51,7 @@ ui.upBtn.addEventListener('click', () => {
   const root = state.drive.label + ':/';
   if (state.cwd === root) return;
   if (state.busy) return;
-  refreshDriveAndList(getParentPath(state.cwd));
+  refreshDriveAndList(getParentPath(state.cwd), { drives: false });
 });
 
 ui.mkdirBtn.addEventListener('click', createFolder);
@@ -101,9 +104,13 @@ ui.dfuBtn.addEventListener('click', updateFirmwareFlow);
 if (ui.formatBtn) ui.formatBtn.addEventListener('click', formatDriveAction);
 
 if (ui.searchInput) {
+  let searchTimer = null;
   ui.searchInput.addEventListener('input', () => {
-    state.filter = ui.searchInput.value || '';
-    renderFiles();
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => {
+      state.filter = ui.searchInput.value || '';
+      renderFiles();
+    }, 100);
   });
 }
 if (ui.lowercaseUploadToggle) {
@@ -130,14 +137,14 @@ if (ui.copyLogBtn) {
 }
 
 async function traverseEntry(entry, prefix = '') {
-  if (!entry) return [];
+  if (!entry || !isSafeFileName(entry.name)) return [];
+  const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
   if (entry.isFile) {
+    if (!/\.bin$/i.test(entry.name)) return [];
     const file = await new Promise((resolve, reject) => entry.file(resolve, reject));
-    const rel = prefix ? `${prefix}/${file.name}` : file.name;
     return [{ file, relativePath: rel }];
   }
   if (entry.isDirectory) {
-    const dirName = prefix ? `${prefix}/${entry.name}` : entry.name;
     const reader = entry.createReader();
     const entries = [];
     while (true) {
@@ -147,7 +154,7 @@ async function traverseEntry(entry, prefix = '') {
     }
     const out = [];
     for (const ent of entries) {
-      out.push(...await traverseEntry(ent, dirName));
+      out.push(...await traverseEntry(ent, rel));
     }
     return out;
   }
@@ -156,31 +163,22 @@ async function traverseEntry(entry, prefix = '') {
 
 async function collectDroppedTasks(dt) {
   if (!dt) return [];
-  const items = Array.from(dt.items || []);
-  if (items.length && items[0].webkitGetAsEntry) {
-    const out = [];
-    for (const item of items) {
-      const entry = item.webkitGetAsEntry ? item.webkitGetAsEntry() : null;
-      if (entry) {
-        if (entry.isFile) {
-          const file = item.getAsFile();
-          if (file) out.push({ file, relativePath: file.name, isDirectory: false });
-        } else if (entry.isDirectory) {
-          const files = await traverseEntry(entry, '');
-          for (const f of files) out.push({ ...f, isDirectory: true });
-        }
-      } else {
-        const file = item.getAsFile();
-        if (file) out.push({ file, relativePath: file.name, isDirectory: false });
-      }
-    }
-    // normalize via collectSelectedFiles-like filtering/lowercasing
-    const bin = out.filter(t => /\.bin$/i.test(t.file.name));
-    if (!bin.length) return [];
-    if (!state.lowercaseOnUpload) return bin.map(t => ({ file: t.file, relativePath: t.relativePath }));
-    return bin.map(t => ({ file: t.file, relativePath: String(t.relativePath||'').split('/').map(s=>s.toLowerCase()).join('/') }));
+  const items = Array.from(dt.items || []).filter(item => item.kind === 'file');
+  if (!items.length || typeof items[0].webkitGetAsEntry !== 'function') {
+    return collectSelectedFiles(dt.files, { isDirectory: false });
   }
-  return collectSelectedFiles(dt.files, { isDirectory: false });
+  // DataTransfer items are only valid synchronously inside the drop handler:
+  // grab every entry/file before the first await.
+  const sources = items.map(item => ({ entry: item.webkitGetAsEntry(), file: item.getAsFile() }));
+  const out = [];
+  for (const { entry, file } of sources) {
+    if (entry) {
+      out.push(...await traverseEntry(entry, ''));
+    } else if (file && /\.bin$/i.test(file.name)) {
+      out.push({ file, relativePath: file.name });
+    }
+  }
+  return out.map(task => ({ file: task.file, relativePath: maybeLowercasePath(task.relativePath) }));
 }
 
 function setupDragDrop() {
@@ -219,32 +217,7 @@ setupDragDrop();
 
 
 
-function initDevicePanelAccordion() {
-  const panel = document.getElementById('devicePanel');
-  const toggle = document.getElementById('devicePanelToggle');
-  const content = document.getElementById('devicePanelContent');
-  if (!panel || !toggle || !content) return;
-  const mq = window.matchMedia('(max-width: 900px)');
-  const applyMode = () => {
-    const mobile = mq.matches;
-    if (!mobile) {
-      panel.classList.remove('collapsed');
-      toggle.setAttribute('aria-expanded', 'true');
-    } else {
-      // keep current state on resize; ensure aria matches
-      toggle.setAttribute('aria-expanded', panel.classList.contains('collapsed') ? 'false' : 'true');
-    }
-  };
-  toggle.addEventListener('click', () => {
-    if (!mq.matches) return;
-    const collapsed = panel.classList.toggle('collapsed');
-    toggle.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
-  });
-  if (mq.addEventListener) mq.addEventListener('change', applyMode);
-  else if (mq.addListener) mq.addListener(applyMode);
-  applyMode();
-}
-initDevicePanelAccordion();
+initDevicePanel();
 
 function initLocalOnlyLinks() {
   const isLocal = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);

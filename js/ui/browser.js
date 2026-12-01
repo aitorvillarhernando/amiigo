@@ -1,7 +1,8 @@
 import { state, ui } from '../state.js';
-import { getParentPath } from '../ble/pixl-client.js';
+import { normalizeDirPath } from '../ble/pixl-client.js';
 import { formatBytes, escapeHtml, escapeAttr } from '../utils.js';
 import { log, setStatus, updateMoveBar } from './status.js';
+import { updateDeviceSummary } from './device-panel.js';
 import { t } from '../i18n.js';
 
 export function renderDrive() {
@@ -9,6 +10,7 @@ export function renderDrive() {
     ui.driveLabel.textContent = '—';
     ui.driveMeta.textContent = '—';
     ui.driveBar.style.width = '0%';
+    updateDeviceSummary();
     return;
   }
   const { label, name, totalBytes, freeBytes } = state.drive;
@@ -20,6 +22,7 @@ export function renderDrive() {
   ui.driveMeta.textContent = isEn
     ? `${formatBytes(used)} used of ${formatBytes(totalBytes)} · ${formatBytes(freeBytes)} free`
     : `${formatBytes(used)} usados de ${formatBytes(totalBytes)} · ${formatBytes(freeBytes)} libres`;
+  updateDeviceSummary();
 }
 
 export function renderPathbar() {
@@ -39,7 +42,7 @@ export function renderPathbar() {
     span.dataset.path = acc;
     span.addEventListener('click', () => !state.busy && navigateTo(span.dataset.path));
     ui.pathbar.appendChild(span);
-    if (i < parts.length - 1) {
+    if (i > 0 && i < parts.length - 1) { // the root crumb already ends with "/"
       const sep = document.createElement('span');
       sep.className = 'crumb sep';
       sep.textContent = '/';
@@ -48,91 +51,117 @@ export function renderPathbar() {
   });
 }
 
+const svgIcon = (name, cls = '') => `<svg class="i${cls ? ' ' + cls : ''}" aria-hidden="true"><use href="#i-${name}"/></svg>`;
+
 export function renderFiles() {
   const tbody = ui.fileBody;
-  tbody.innerHTML = '';
   if (!state.client || !state.client.connected) {
-    tbody.innerHTML = `<tr><td colspan="4" class="empty">${escapeHtml(t('browser.emptyConnect'))}</td></tr>`;
+    const canConnect = !ui.connectBtn.disabled && !document.body.classList.contains('bt-unavailable');
+    tbody.innerHTML = `<tr><td colspan="4" class="empty"><p>${escapeHtml(t('browser.emptyConnect'))}</p>`
+      + (canConnect ? `<button type="button" class="btn btn-primary" data-act="connect">${svgIcon('bluetooth')}<span>${escapeHtml(t('header.connect'))}</span></button>` : '')
+      + `</td></tr>`;
     return;
   }
-  let entries = [...state.entries].sort((a, b) => {
-    const ad = (a.type === 'DIR' || a.type === 'dir') ? 0 : 1;
-    const bd = (b.type === 'DIR' || b.type === 'dir') ? 0 : 1;
-    if (ad !== bd) return ad - bd;
-    return a.name.localeCompare(b.name);
-  });
+  // state.entries already comes sorted from readFolder (sortEntries).
+  let entries = state.entries;
   const q = (state.filter || '').trim().toLowerCase();
   if (q) entries = entries.filter(e => e.name.toLowerCase().includes(q));
   if (entries.length === 0) {
     const key = q && state.entries.length ? 'browser.noSearchResults' : 'browser.emptyFolder';
     tbody.innerHTML = `<tr><td colspan="4" class="empty">${escapeHtml(t(key))}</td></tr>`;
+    updateMoveBar();
     return;
   }
+  const labels = {
+    folder: escapeHtml(t('browser.folder')),
+    file: escapeHtml(t('browser.file')),
+    dl: escapeAttr(t('browser.download')),
+    dlDir: escapeAttr(t('browser.downloadDir')),
+    move: escapeAttr(t('browser.move')),
+    ren: escapeAttr(t('browser.rename')),
+    del: escapeAttr(t('browser.delete')),
+    fav: escapeAttr(t('browser.addFav')),
+  };
+  const disabled = state.busy ? ' disabled' : '';
+  const button = (act, name, etype, label, icon) =>
+    `<button type="button" class="icon-btn" data-act="${act}" data-name="${name}" data-type="${etype}" title="${label}" aria-label="${label}"${disabled}>${svgIcon(icon)}</button>`;
+  const rows = [];
   for (const e of entries) {
-    const tr = document.createElement('tr');
     const isDir = e.type === 'DIR' || e.type === 'dir';
-    const icon = isDir ? '📁' : '📄';
-    const size = isDir ? '—' : formatBytes(e.size);
-    const type = isDir ? t('browser.folder') : t('browser.file');
     const etype = isDir ? 'dir' : 'file';
-    const isEn = document.documentElement.lang === 'en';
-    const dlTitle = isEn ? 'Download' : 'Descargar';
-    const dlDirTitle = t('browser.downloadDir');
-    const moveTitle = isEn ? 'Move' : 'Mover';
-    const renTitle = isEn ? 'Rename' : 'Renombrar';
-    const delTitle = isEn ? 'Delete' : 'Eliminar';
-    const nameCell = `<div class="name-cell"><span class="icon">${icon}</span><span class="name-link ${isDir ? 'dir' : 'file'}" data-type="${etype}" data-name="${escapeAttr(e.name)}">${escapeHtml(e.name)}</span></div>`;
-    const dlBtn = !isDir
-      ? `<button class="icon-btn" data-act="download" data-name="${escapeAttr(e.name)}" title="${escapeAttr(dlTitle)}" aria-label="${escapeAttr(dlTitle)}">⬇️</button>`
-      : `<button class="icon-btn" data-act="download-dir" data-name="${escapeAttr(e.name)}" title="${escapeAttr(dlDirTitle)}" aria-label="${escapeAttr(dlDirTitle)}">⬇️</button>`;
-    const actions = `
-      ${dlBtn}
-      <button class="icon-btn" data-act="move" data-name="${escapeAttr(e.name)}" data-type="${etype}" title="${escapeAttr(moveTitle)}" aria-label="${escapeAttr(moveTitle)}">📦</button>
-      <button class="icon-btn" data-act="rename" data-name="${escapeAttr(e.name)}" title="${escapeAttr(renTitle)}" aria-label="${escapeAttr(renTitle)}">✏️</button>
-      <button class="icon-btn" data-act="delete" data-name="${escapeAttr(e.name)}" data-type="${etype}" title="${escapeAttr(delTitle)}" aria-label="${escapeAttr(delTitle)}">🗑️</button>`;
-    tr.innerHTML = `<td>${nameCell}</td><td class="col-size">${size}</td><td class="col-type">${type}</td><td class="col-actions">${actions}</td>`;
-    tbody.appendChild(tr);
+    const name = escapeAttr(e.name);
+    const canFav = isDir || /\.bin$/i.test(e.name);
+    const nameEl = isDir
+      ? `<button type="button" class="name-link dir" data-name="${name}">${escapeHtml(e.name)}</button>`
+      : `<span class="name-link file">${escapeHtml(e.name)}</span>`;
+    rows.push(`<tr>`
+      + `<td><div class="name-cell">${svgIcon(isDir ? 'folder' : 'file', isDir ? 'i-dir' : '')}${nameEl}</div></td>`
+      + `<td class="col-size">${isDir ? '' : formatBytes(e.size)}</td>`
+      + `<td class="col-type">${isDir ? labels.folder : labels.file}</td>`
+      + `<td class="col-actions"><div class="row-actions">`
+      + (isDir ? button('download-dir', name, etype, labels.dlDir, 'download') : button('download', name, etype, labels.dl, 'download'))
+      + (canFav ? button('fav', name, etype, labels.fav, 'star') : '<span class="icon-btn-slot" aria-hidden="true"></span>')
+      + button('move', name, etype, labels.move, 'move')
+      + button('rename', name, etype, labels.ren, 'pencil')
+      + button('delete', name, etype, labels.del, 'trash')
+      + `</div></td></tr>`);
   }
-
-  tbody.querySelectorAll('.name-link.dir').forEach(el => {
-    el.addEventListener('click', () => {
-      if (state.busy) return;
-      const name = el.dataset.name;
-      const base = state.cwd.endsWith('/') ? state.cwd : state.cwd + '/';
-      navigateTo(base + name + '/');
-    });
-  });
-
-  tbody.querySelectorAll('[data-act="rename"]').forEach(btn => btn.addEventListener('click', () => onRename(btn.dataset.name)));
-  tbody.querySelectorAll('[data-act="delete"]').forEach(btn => btn.addEventListener('click', () => onDelete(btn.dataset.name, btn.dataset.type)));
-  tbody.querySelectorAll('[data-act="move"]').forEach(btn => btn.addEventListener('click', () => onMovePick(btn.dataset.name, btn.dataset.type)));
-  tbody.querySelectorAll('[data-act="download"]').forEach(btn => btn.addEventListener('click', () => onDownload(btn.dataset.name)));
-  tbody.querySelectorAll('[data-act="download-dir"]').forEach(btn => btn.addEventListener('click', () => onDownloadDir(btn.dataset.name)));
-  tbody.querySelectorAll('.icon-btn').forEach(b => b.disabled = !!state.busy);
-
+  tbody.innerHTML = rows.join('');
   updateMoveBar();
 }
 
-export async function navigateTo(path) {
-  if (state.busy) return;
-  await refreshDriveAndList(path);
+// Toggle row actions without rebuilding the table (called on every busy change).
+export function syncFileActionsDisabled() {
+  const busy = !!state.busy;
+  ui.fileBody.querySelectorAll('.icon-btn').forEach(b => { b.disabled = busy; });
 }
 
-export async function refreshDriveAndList(path = state.cwd) {
+// One delegated listener for the whole table instead of ~5 per row on every render.
+ui.fileBody.addEventListener('click', (ev) => {
+  const target = ev.target instanceof Element ? ev.target : null;
+  if (!target || state.busy) return;
+  const btn = target.closest('[data-act]');
+  if (btn && ui.fileBody.contains(btn)) {
+    const { act, name, type } = btn.dataset;
+    if (act === 'connect') { ui.connectBtn.click(); return; }
+    if (act === 'rename') onRename(name);
+    else if (act === 'delete') onDelete(name, type);
+    else if (act === 'move') onMovePick(name, type);
+    else if (act === 'download') onDownload(name);
+    else if (act === 'download-dir') onDownloadDir(name);
+    else if (act === 'fav') handlers.onFavorite(name, type);
+    return;
+  }
+  const link = target.closest('.name-link.dir');
+  if (link && ui.fileBody.contains(link)) {
+    const base = state.cwd.endsWith('/') ? state.cwd : state.cwd + '/';
+    navigateTo(base + link.dataset.name);
+  }
+});
+
+export async function navigateTo(path) {
+  if (state.busy) return;
+  // Navigating doesn't change free space: skip the drive query when we already have it.
+  await refreshDriveAndList(path, { drives: !state.drive });
+}
+
+export async function refreshDriveAndList(path = state.cwd, { drives = true } = {}) {
   if (!state.client || !state.client.connected) return;
   try {
     ui.fileBody.innerHTML = `<tr><td colspan="4" class="empty">${escapeHtml(t('browser.loading'))}</td></tr>`;
-    const drivesRes = await state.client.listDrives();
-    if (drivesRes.ok && drivesRes.data && drivesRes.data.length) {
-      const label = state.drive ? state.drive.label : drivesRes.data[0].label;
-      state.drive = drivesRes.data.find(d => d.label === label) || drivesRes.data[0];
+    if (drives || !state.drive) {
+      const drivesRes = await state.client.listDrives();
+      if (drivesRes.ok && drivesRes.data && drivesRes.data.length) {
+        const label = state.drive ? state.drive.label : drivesRes.data[0].label;
+        state.drive = drivesRes.data.find(d => d.label === label) || drivesRes.data[0];
+      }
+      renderDrive();
     }
-    renderDrive();
 
-    const target = path || (state.drive ? state.drive.label + ':/' : 'E:/');
-    state.cwd = target;
+    const target = normalizeDirPath(path || (state.drive ? state.drive.label + ':/' : 'E:/'));
     const list = await state.client.readFolder(target);
     if (!list.ok) throw new Error(list.error);
+    state.cwd = target;
     state.entries = list.data || [];
     renderPathbar();
     renderFiles();
@@ -152,6 +181,7 @@ export let handlers = {
   onMovePick: () => {},
   onDownload: async () => {},
   onDownloadDir: async () => {},
+  onFavorite: async () => {},
 };
 
 export function setBrowserHandlers(h) { handlers = { ...handlers, ...h }; }

@@ -7,6 +7,7 @@ import { renderDrive, renderFiles, renderPathbar, refreshDriveAndList } from '..
 import { getParentPath, utf8Length } from '../ble/pixl-client.js';
 import { MAX_FILE_NAME_BYTES, MAX_FILE_PATH_BYTES, MAX_FOLDER_PATH_BYTES } from '../constants.js';
 import { isValidName } from '../utils.js';
+import { collapseDevicePanelOnMobile } from '../ui/device-panel.js';
 
 function isIosDevice() {
   try {
@@ -70,34 +71,48 @@ export function initBluetoothSupport(refreshOnly = false) {
   }
 }
 
+function resetDeviceView() {
+  state.entries = [];
+  state.drive = null;
+  state.cwd = '';
+  state.clipboard = null;
+  setControlsConnected(false);
+  renderPathbar();
+  renderFiles();
+  renderDrive();
+}
+
+let connecting = false;
+
 export async function toggleConnect() {
-  if (state.busy) return;
+  if (state.busy || connecting) return;
   if (state.client && state.client.connected) {
     state.client.disconnect();
     setStatus(t('status.disconnected'), 'info');
-    setControlsConnected(false);
-    state.entries = [];
-    state.drive = null;
-    state.cwd = '';
-    state.clipboard = null;
-    renderPathbar();
-    renderFiles();
-    renderDrive();
+    resetDeviceView();
     return;
   }
+  connecting = true;
+  ui.connectBtn.disabled = true;
+  const client = new PixlClient({ log });
   try {
     setStatus(t('status.requesting'), 'info');
-    const client = new PixlClient({ log });
-    client.onDisconnect = () => {
-      log(t('log.disconnected'), 'warn');
-      setStatus(t('status.deviceDisconnected'), 'warn');
-      state.clipboard = null;
-      setControlsConnected(false);
-      renderFiles();
+    client.onDisconnect = ({ intentional } = {}) => {
+      if (state.abortController) state.abortController.abort();
+      if (state.client !== client) return;
+      if (!intentional) {
+        log(t('log.disconnected'), 'warn');
+        setStatus(t('status.deviceDisconnected'), 'warn');
+      }
+      resetDeviceView();
     };
     await client.connect();
     state.client = client;
-    ui.devName.textContent = client.name || '—';
+    // Start clean: never reuse the drive/folder of a previously connected device.
+    state.drive = null;
+    state.cwd = '';
+    state.entries = [];
+    ui.devName.textContent = (client.device && client.device.name) || '—';
     setStatus(t('status.readingInfo'), 'info');
     try {
       const ver = await client.getVersion();
@@ -111,13 +126,24 @@ export async function toggleConnect() {
       log(t('log.versionError', { msg: ve.message }), 'error');
     }
     setControlsConnected(true);
+    collapseDevicePanelOnMobile();
     setStatus(t('status.connectedLoading'), 'success');
     await refreshDriveAndList();
     setStatus(t('status.ready'), 'success');
   } catch (err) {
-    log(t('log.connectionFailed', { msg: err.message }), 'error');
-    setStatus(t('status.connectFailed', { msg: err.message }), 'error');
-    setControlsConnected(false);
+    // Release a half-open GATT connection (e.g. setup failed after connecting).
+    if (state.client !== client) { try { client.disconnect(); } catch (_) {} }
+    if (err && err.name === 'NotFoundError') {
+      // The user closed the browser's device chooser.
+      setStatus(t('status.connectCancelled'), 'info');
+    } else {
+      log(t('log.connectionFailed', { msg: err.message }), 'error');
+      setStatus(t('status.connectFailed', { msg: err.message }), 'error');
+    }
+    setControlsConnected(!!(state.client && state.client.connected));
+  } finally {
+    connecting = false;
+    ui.connectBtn.disabled = !isWebBluetoothSupported();
   }
 }
 
@@ -374,6 +400,10 @@ export async function downloadFile(name) {
     setStatus(t('status.downloading', { name }), 'info');
     const res = await state.client.readFileData(path);
     if (!res.ok) throw new Error(res.error);
+    const entry = state.entries.find(e => e.name === name && e.type !== 'DIR' && e.type !== 'dir');
+    if (entry && typeof entry.size === 'number' && res.data.length !== entry.size) {
+      throw new Error(t('msg.sizeMismatch', { got: res.data.length, expected: entry.size }));
+    }
     const blob = new Blob([res.data], { type: 'application/octet-stream' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -419,7 +449,28 @@ export async function formatDriveAction() {
 }
 
 
-async function collectRemoteFilesRecursive(dirPath, relPrefix = '') {
+const JSZIP_URL = 'https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js';
+const JSZIP_SRI = 'sha384-+mbV2IY1Zk/X1p/nWllGySJSUN8uMs+gUAN10Or95UBH0fpj6GfKgPmgC5EXieXG';
+let jsZipPromise = null;
+
+// JSZip is only needed for folder downloads/backups, so it is loaded on first use.
+function loadJsZip() {
+  if (typeof window.JSZip !== 'undefined') return Promise.resolve(window.JSZip);
+  if (!jsZipPromise) {
+    jsZipPromise = new Promise((resolve, reject) => {
+      const script = document.createElement('script');
+      script.src = JSZIP_URL;
+      script.integrity = JSZIP_SRI;
+      script.crossOrigin = 'anonymous';
+      script.onload = () => (window.JSZip ? resolve(window.JSZip) : reject(new Error(t('msg.zipUnavailable'))));
+      script.onerror = () => reject(new Error(t('msg.zipUnavailable')));
+      document.head.appendChild(script);
+    }).catch((err) => { jsZipPromise = null; throw err; });
+  }
+  return jsZipPromise;
+}
+
+export async function collectRemoteFilesRecursive(dirPath, relPrefix = '') {
   const files = [];
   const list = await state.client.readFolder(dirPath);
   if (!list.ok) throw new Error(list.error);
@@ -439,10 +490,8 @@ async function collectRemoteFilesRecursive(dirPath, relPrefix = '') {
 }
 
 async function downloadRemotePathAsZip(remotePath, displayName, zipFileName, relRoot = '') {
-  if (typeof JSZip === 'undefined') {
-    throw new Error(t('msg.zipUnavailable'));
-  }
   setBusy(true, t('busy.downloadingDir', { name: displayName }));
+  const JSZip = await loadJsZip();
   setStatus(t('status.downloadingDir', { name: displayName, count: '…' }), 'info');
   const files = await collectRemoteFilesRecursive(remotePath, relRoot);
   setStatus(t('status.downloadingDir', { name: displayName, count: files.length }), 'info');
@@ -453,11 +502,14 @@ async function downloadRemotePathAsZip(remotePath, displayName, zipFileName, rel
     setBusy(true, t('busy.downloadingDir', { name: displayName }) + ` (${i}/${files.length})`);
     const res = await state.client.readFileData(f.remotePath);
     if (!res.ok) throw new Error(`${f.relPath}: ${res.error}`);
+    if (typeof f.size === 'number' && res.data.length !== f.size) {
+      throw new Error(`${f.relPath}: ${t('msg.sizeMismatch', { got: res.data.length, expected: f.size })}`);
+    }
     zip.file(f.relPath, res.data);
   }
   setBusy(true, t('status.zipping', { name: displayName }));
   setStatus(t('status.zipping', { name: displayName }), 'info');
-  const blob = await zip.generateAsync({ type: 'blob', compression: 'DEFLATE', compressionOptions: { level: 6 } });
+  const blob = await zip.generateAsync({ type: 'blob', compression: 'STORE' }); // .bin dumps are encrypted, so DEFLATE gains little and costs time
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;

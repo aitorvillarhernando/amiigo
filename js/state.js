@@ -24,6 +24,7 @@ export const ui = {
   devName: el('devName'),
   devVersion: el('devVersion'),
   devAddr: el('devAddr'),
+  devSummary: el('devSummary'),
   driveLabel: el('driveLabel'),
   driveBar: el('driveBar'),
   driveMeta: el('driveMeta'),
